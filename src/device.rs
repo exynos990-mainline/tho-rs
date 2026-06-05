@@ -145,6 +145,62 @@ pub fn reboot(device: &mut USBDevice) -> Result<()> {
 	Ok(())
 }
 
+pub fn flash_pit(device: &mut USBDevice, pit_data: Vec<u8>) -> Result<()> {
+	let packet = CommandPacket {
+		packet_type: 0x65,
+		packet_command: 0x00,
+	};
+
+	println!("Requesting PIT flash...");
+	usb_bulk_transfer(device, &packet_to_bytes_pad(packet)?)
+		.map_err(|e| format!("Failed to send PIT flash request: {e:?}"))?;
+
+	let raw_response =
+		usb_bulk_read(device).map_err(|e| format!("Failed to read response: {e:?}"))?;
+
+	check_response(&raw_response)?;
+
+	let packet = SessionPacket {
+		packet_type: 0x65,
+		packet_command: 0x02,
+		arg: pit_data.len() as u32,
+	};
+
+	println!("Beginning PIT flash ({} bytes)...", pit_data.len());
+	usb_bulk_transfer(device, &packet_to_bytes_pad(packet)?)
+		.map_err(|e| format!("Failed to send PIT begin flash packet: {e:?}"))?;
+
+	let raw_response =
+		usb_bulk_read(device).map_err(|e| format!("Failed to read response: {e:?}"))?;
+
+	check_response(&raw_response)?;
+
+	println!("Sending PIT data...");
+	usb_bulk_transfer(device, &pit_data)
+		.map_err(|e| format!("Failed to send PIT data: {e:?}"))?;
+
+	let raw_response =
+		usb_bulk_read(device).map_err(|e| format!("Failed to read response after PIT data: {e:?}"))?;
+
+	check_response(&raw_response)?;
+
+	let packet = CommandPacket {
+		packet_type: 0x65,
+		packet_command: 0x03,
+	};
+
+	println!("Ending PIT flash request.");
+	usb_bulk_transfer(device, &packet_to_bytes_pad(packet)?)
+		.map_err(|e| format!("Failed to send PIT end flash packet: {e:?}"))?;
+
+	let raw_response =
+		usb_bulk_read(device).map_err(|e| format!("Failed to read response: {e:?}"))?;
+
+	check_response(&raw_response)?;
+
+	Ok(())
+}
+
 fn handshake(device: &mut USBDevice) -> Result<()> {
 	println!("Handshaking...");
 	usb_bulk_transfer(device, b"ODIN")
@@ -370,23 +426,17 @@ pub fn initialize(device: &mut USBDevice) -> Result<()> {
 		}
 	}
 
+	println!("flashing pit");
+	let pit = fs::read("pit.bin")?;
+	flash_pit(device, pit)?;
+	println!("pit flash complete");
+
 	let partitions = dump_pit(device)?;
-
-	println!("Flashing lk3rd v1.0");
-
-	let lk3rd = fs::read("lk3rd-x1s.img")?;
-	let boot = search_for_partition("BOOT", &partitions)?;
 
 	println!("Available Partitions: ");
 	for partition in partitions {
 	    println!("Name: {} Size (Blocks): {}, Identifier: {}, Type: {}, Flash File Name: {}", String::from_utf8_lossy(&partition.partition_name), partition.partition_size, partition.partition_identifier, partition.binary_type as u32, String::from_utf8_lossy(&partition.file_name));
 	}
-
-	println!("found boot");
-
-	flash_device(device, session, lk3rd, &boot);
-	end_session(device);
-	reboot(device).expect("Failed to reboot device.");
 
 	Ok(())
 }
